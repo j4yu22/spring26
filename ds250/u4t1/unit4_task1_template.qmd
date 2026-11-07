@@ -1,0 +1,186 @@
+---
+title: "Client Report - Can You Predict That?"
+subtitle: "Unit 4 Task 1"
+author: "Jay Underwood"
+format:
+  html:
+    self-contained: true
+    page-layout: full
+    title-block-banner: true
+    toc: true
+    toc-depth: 3
+    toc-location: body
+    number-sections: false
+    html-math-method: katex
+    code-fold: true
+    code-summary: "Show the code"
+    code-overflow: wrap
+    code-copy: hover
+    code-tools:
+        source: false
+        toggle: true
+        caption: See code
+execute: 
+  warning: false
+    
+---
+
+```{python}
+import polars as pl
+import numpy as np
+from lets_plot import *
+from sklearn.model_selection import train_test_split
+from sklearn import metrics
+from sklearn.ensemble import RandomForestClassifier
+
+LetsPlot.setup_html(isolated_frame=True)
+
+```
+
+
+```{python}
+# import your data here using polars and the URL
+url = "https://github.com/byuidatascience/data4dwellings/raw/master/data-raw/dwellings_ml/dwellings_ml.csv"
+df = pl.read_csv(url)
+
+df.select(["parcel", "livearea", "numbaths", "stories", "yrbuilt", "before1980"]).head()
+
+```
+
+## QUESTION 1
+
+1. __Take time to get to know your data.__ Based on some initial exploration, identify 3 variables in the dataset you think will have strong predictive ability for determining if a house was built before 1980. Explain/justify the reasoning behind your guesses (for example with plots).
+
+I chose living area, bathrooms, and stories because house size and layouts can differ by building period. In the training data, homes built before 1980 have medians of 1,118 square feet, 2 bathrooms, and 1 story, compared with 1,712 square feet, 3 bathrooms, and 2 stories for newer homes. These differences make them useful predictors, although the groups still overlap.
+
+_AI use reflection_
+**Link** to the original chat:
+**The Process** How exactly did you use the tool?
+**The Impact**  How did using AI impact your learning?
+
+```{python}
+# Keep the latest recorded sale for each house so repeated sales cannot
+# put the same property in both the training and test sets.
+houses = (
+    df.sort(["syear", "smonth"])
+    .unique(subset="parcel", keep="last", maintain_order=True)
+)
+
+train, test = train_test_split(
+    houses,
+    test_size=0.2,
+    random_state=42,
+    stratify=houses["before1980"]
+)
+
+summary = (
+    train
+    .with_columns(
+        pl.when(pl.col("before1980") == 1)
+        .then(pl.lit("Before 1980"))
+        .otherwise(pl.lit("1980 or later"))
+        .alias("Built")
+    )
+    .group_by("Built")
+    .agg(
+        pl.len().alias("Houses"),
+        pl.col("livearea").median().alias("Living area (sq ft)"),
+        pl.col("numbaths").median().alias("Bathrooms"),
+        pl.col("stories").median().alias("Stories")
+    )
+    .sort("Built", descending=True)
+)
+
+summary
+
+```
+
+```{python}
+plot_data = summary.unpivot(
+    on=["Living area (sq ft)", "Bathrooms", "Stories"],
+    index="Built",
+    variable_name="Feature",
+    value_name="Median"
+)
+
+(
+    ggplot(plot_data, aes(x="Built", y="Median", fill="Built"))
+    + geom_bar(stat="identity", width=0.6)
+    + geom_text(aes(label="Median"), format=".0f", vjust=1.4, color="white")
+    + facet_wrap("Feature", nrow=1, scales="free_y")
+    + scale_x_discrete(limits=["Before 1980", "1980 or later"])
+    + scale_fill_manual(
+        values=["#32658c", "#d58b3a"],
+        limits=["Before 1980", "1980 or later"]
+    )
+    + scale_y_continuous(expand=[0.05, 0])
+    + labs(
+        title="Newer homes tend to be larger and have more bathrooms and stories",
+        subtitle="Training data only; each panel uses its own scale",
+        x="",
+        y="Median"
+    )
+    + theme_minimal()
+    + theme(legend_position="none")
+    + ggsize(950, 400)
+)
+
+
+```
+
+## QUESTION 2
+
+2. __Build a classification model labeling houses as being built “before 1980” or “during or after 1980”.__ Your goal is to reach or exceed 91% accuracy. Report your final model choice and any other model parameters you may have tweaked (train-test split ratio, tuning parameters, etc).  
+
+My random forest correctly classified 3,736 of 4,093 test houses, giving about 91% accuracy. I used 80% of the houses for training and 20% for testing, with 300 trees and a random seed of 42. The trees had no depth limit and could have one house per leaf. I used all 48 remaining predictors after excluding the parcel ID, the year built, and the answer column. The year built would give away the answer and would not be available for the houses we want to predict.
+
+```{python}
+# Exclude the identifier, the known year, and the target from the predictors.
+# before1980 is 1 for houses built before 1980 and 0 for 1980 or later.
+features = [
+    column for column in houses.columns
+    if column not in ["parcel", "yrbuilt", "before1980"]
+]
+
+X_train = train.select(features).to_numpy()
+X_test = test.select(features).to_numpy()
+y_train = train["before1980"].to_numpy()
+y_test = test["before1980"].to_numpy()
+
+model = RandomForestClassifier(
+    n_estimators=300,
+    max_depth=None,
+    min_samples_leaf=1,
+    max_features="sqrt",
+    random_state=42,
+    n_jobs=-1
+)
+model.fit(X_train, y_train)
+
+predictions = model.predict(X_test)
+accuracy = metrics.accuracy_score(y_test, predictions)
+
+results = pl.DataFrame({
+    "Model": ["Random forest"],
+    "Training houses": [train.height],
+    "Test houses": [test.height],
+    "Correct predictions": [int(np.sum(predictions == y_test))],
+    "Accuracy (%)": [round(accuracy * 100, 2)],
+    "Meets 91% goal": [accuracy >= 0.91]
+})
+
+results
+
+```
+
+```{python}
+confusion = metrics.confusion_matrix(y_test, predictions, labels=[1, 0])
+pl.DataFrame({
+    "Actual group": ["Before 1980", "1980 or later"],
+    "Predicted before 1980": confusion[:, 0],
+    "Predicted 1980 or later": confusion[:, 1]
+})
+
+
+```
+
