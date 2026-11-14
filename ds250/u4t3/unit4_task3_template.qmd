@@ -1,0 +1,201 @@
+---
+title: "Client Report - Show me!"
+subtitle: "Unit 4 Task 3"
+author: "Jay Underwood"
+format:
+  html:
+    self-contained: true
+    page-layout: full
+    title-block-banner: true
+    toc: true
+    toc-depth: 3
+    toc-location: body
+    number-sections: false
+    html-math-method: katex
+    code-fold: true
+    code-summary: "Show the code"
+    code-overflow: wrap
+    code-copy: hover
+    code-tools:
+        source: false
+        toggle: true
+        caption: See code
+execute: 
+  warning: false
+    
+---
+
+```{python}
+import polars as pl
+import numpy as np
+from lets_plot import *
+from sklearn.model_selection import train_test_split
+from sklearn import metrics
+# add the additional libraries you need to import for ML here
+from sklearn.ensemble import RandomForestClassifier, HistGradientBoostingClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.inspection import permutation_importance
+from threadpoolctl import threadpool_limits
+from IPython.display import display, Markdown
+
+LetsPlot.setup_html(isolated_frame=True)
+```
+
+
+```{python}
+# import your data here using polars and the URL
+url = "https://github.com/byuidatascience/data4dwellings/raw/master/data-raw/dwellings_ml/dwellings_ml.csv"
+df = pl.read_csv(url)
+
+houses = (
+    df.sort(["syear", "smonth"])
+    .unique(subset="parcel", keep="last", maintain_order=True)
+)
+
+houses.select(["parcel", "livearea", "numbaths", "stories", "before1980"]).head()
+
+
+```
+
+## QUESTION 1
+
+1. __Repeat the classification exercise using 2 different algorithms/models. Explain the differences between the 3 models__ (your original one, and the 2 new ones for this task).
+
+My original random forest combines many decision trees. Logistic regression uses weighted features to estimate whether a home was built before 1980. Gradient boosting builds trees one at a time to improve earlier predictions. I used the same data split for all three.
+
+_AI use reflection_
+**Link** to the original chat:
+**The Process** How exactly did you use the tool?
+**The Impact**  How did using AI impact your learning?
+
+```{python}
+# Include and execute your code here
+train, test = train_test_split(
+    houses,
+    test_size=0.2,
+    random_state=42,
+    stratify=houses["before1980"]
+)
+
+features = [
+    column for column in houses.columns
+    if column not in ["parcel", "yrbuilt", "before1980"]
+]
+X_train = train.select(features).to_numpy()
+X_test = test.select(features).to_numpy()
+y_train = train["before1980"].to_numpy()
+y_test = test["before1980"].to_numpy()
+
+models = {
+    "Random forest": RandomForestClassifier(
+        n_estimators=300,
+        max_depth=None,
+        min_samples_leaf=1,
+        max_features="sqrt",
+        random_state=42,
+        n_jobs=-1
+    ),
+    "Logistic regression": make_pipeline(
+        StandardScaler(),
+        LogisticRegression(max_iter=2000)
+    ),
+    "Gradient boosting": HistGradientBoostingClassifier(
+        max_iter=100,
+        random_state=42
+    )
+}
+
+predictions = {}
+with threadpool_limits(limits=4):
+    for name, model in models.items():
+        model.fit(X_train, y_train)
+        predictions[name] = model.predict(X_test)
+
+pl.DataFrame({
+    "Training homes": [train.height],
+    "Test homes": [test.height],
+    "Features": [len(features)]
+})
+
+
+```
+
+
+## QUESTION 2
+
+1. For each model (your original one, and the 2 new ones for this task), display the classification report and the permutation importances for the most important features.  Discuss which model you would recommend to the Client and why.
+
+I would probably recommend the random forest. Its accuracy was 91.28%, compared with 91.06% for gradient boosting and 86.10% for logistic regression, and it missed the fewest older homes. Attached garage mattered most for the random forest, bathrooms for logistic regression, and one story style for gradient boosting. The two tree models performed very similarly.
+
+_AI use reflection_
+**Link** to the original chat:
+**The Process** How exactly did you use the tool?
+**The Impact**  How did using AI impact your learning?
+
+```{python}
+# Include and execute your code here
+scores = []
+for name, prediction in predictions.items():
+    scores.append({
+        "Model": name,
+        "Accuracy (%)": metrics.accuracy_score(y_test, prediction) * 100,
+        "Older precision (%)": metrics.precision_score(y_test, prediction) * 100,
+        "Older recall (%)": metrics.recall_score(y_test, prediction) * 100,
+        "Older F1 (%)": metrics.f1_score(y_test, prediction) * 100,
+        "Older homes missed": int(np.sum((y_test == 1) & (prediction == 0)))
+    })
+
+display(pl.DataFrame(scores).with_columns(pl.col(pl.Float64).round(2)))
+
+with threadpool_limits(limits=4):
+    for name, model in models.items():
+        display(Markdown(f"### {name}"))
+        print(metrics.classification_report(
+            y_test,
+            predictions[name],
+            labels=[1, 0],
+            target_names=["Before 1980", "1980 or later"],
+            digits=3,
+            zero_division=0
+        ))
+
+        result = permutation_importance(
+            model,
+            X_test,
+            y_test,
+            scoring="accuracy",
+            n_repeats=10,
+            random_state=42,
+            n_jobs=1
+        )
+        importance = pl.DataFrame({
+            "Feature": features,
+            "Importance": result.importances_mean * 100,
+            "SD": result.importances_std * 100
+        }).sort("Importance", descending=True)
+
+        top_features = importance.head(10).with_columns(
+            (pl.col("Importance") - pl.col("SD")).alias("Lower"),
+            (pl.col("Importance") + pl.col("SD")).alias("Upper")
+        )
+
+        display(
+            ggplot(top_features, aes(x="Feature", y="Importance"))
+            + geom_bar(stat="identity", fill="#32658c", width=0.65)
+            + geom_errorbar(aes(ymin="Lower", ymax="Upper"), width=0.2)
+            + scale_x_discrete(limits=top_features["Feature"].to_list()[::-1])
+            + coord_flip()
+            + labs(
+                title=f"Most important features: {name}",
+                subtitle="Test data; average of 10 shuffles, with one standard deviation",
+                x="",
+                y="Decrease in accuracy (percentage points)"
+            )
+            + theme_minimal()
+            + ggsize(900, 500)
+        )
+
+
+```
