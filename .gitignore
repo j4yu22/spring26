@@ -1,0 +1,5 @@
+# Keep ITM 350 private credentials local. Use an SSH agent or your platform's secret store.
+# Keys previously committed here are exposed: revoke and replace them on the
+# relevant systems. Removing them from the working tree does not erase history.
+/itm350/keys/
+/itm350/**/*.pem
