@@ -1,0 +1,427 @@
+---
+title: "Client Report - Star Wars for Dummies"
+subtitle: "Unit 5 Task 3"
+author: "Jay Underwood"
+format:
+  html:
+    self-contained: true
+    page-layout: full
+    title-block-banner: true
+    toc: true
+    toc-depth: 3
+    toc-location: body
+    number-sections: false
+    html-math-method: katex
+    code-fold: true
+    code-summary: "Show the code"
+    code-overflow: wrap
+    code-copy: hover
+    code-tools:
+        source: false
+        toggle: true
+        caption: See code
+execute: 
+  warning: false
+    
+---
+
+```{python}
+import polars as pl 
+import numpy as np
+from lets_plot import *
+import polars.selectors as cs
+# add the additional libraries you need to import for ML here
+from sklearn.model_selection import train_test_split
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.dummy import DummyClassifier
+from sklearn.inspection import permutation_importance
+from sklearn import metrics
+from IPython.display import display
+
+LetsPlot.setup_html(isolated_frame=True)
+pl.Config.set_tbl_rows(20)
+pl.Config.set_fmt_str_lengths(60)
+
+data_url = "https://byuidatascience.github.io/DS250-Course-Polars/Data/StarWars_with_emails.csv"
+```
+
+<!-- The first 10 rows are not part of the datset we need.
+
+The columns headers are split across two rows. We need to clean and simplify the column headers-->
+
+```{python}
+# Read in and tidy up the first row
+a = pl.Series(pl.read_csv(data_url, skip_rows = 10, n_rows=1, has_header=False, encoding = 'utf8-lossy').row(0))
+# Note the non-aschii character in the column "Do you consider yourself to be a fan of the Expanded Universe". (column AF if you open it in Excel). 
+
+# BTW: Detecting what it is and where can be difficult
+
+# Lossy means that invalid utf8 values are replaced with � characters. When using other encodings than utf8 or utf8-lossy, the input is first decoded in memory with python. Defaults to utf8...ignore_errors = True does not replace the non-utf8 character with a blank space like you would hope
+
+a[2] = "seen_any" #simply overwrite the value at index 2
+
+# Rather than changing each column header manually,
+# here we use regex to apply changes more efficiently
+a = (
+  a.str.replace(r".+seen.+", "seen_")
+   .str.replace(r".+rank.+", "rank_")
+   .str.replace(r"(.+favorably.+)", "fav_")
+   .fill_null(strategy = "forward")
+
+   .str.replace("\uFFFD+", "") #this gets rid of the question marks in a diamond characters 
+   .str.strip_chars()
+   .str.to_lowercase()
+   .str.replace_all(" ", "_")
+   .str.replace(r"location(.+)", "location")
+
+)
+a[3] = "star_wars_fan"
+a[30] = "who_shot_first"
+a[31] = "know_expanded_universe"
+a[32] = "expanded_universe_fan"
+a[33] = "star_trek_fan"
+```
+
+<!-- Combine series q and a into one series to be used as column names-->
+
+```{python}
+b = pl.Series(pl.read_csv(data_url, skip_rows = 11, n_rows=1, has_header=False, encoding = 'utf8-lossy').row(0))
+
+b = (
+  b.str.replace(r"Star Wars: (Episode \w+) .+", "${1}")
+   .str.replace("Response", "")
+   .str.replace_all(" ", "_")
+   .fill_null("")
+   .str.strip_chars()
+)
+
+```
+
+```{python}
+#Now combine the two series, each of which contains part of the desired column header
+new_names = (a + b).to_list()
+
+# Read in the data, skipping over the column header rows
+# and use 'new_names' as the column headers
+df = pl.read_csv(data_url, skip_rows=12, has_header=False, new_columns = new_names )
+```
+
+
+<!-- Rather than a simple write up like we have been doing so far, this project requires a more structured approach. You will need to show you have completed the tasks, but will structure the report in a way that is more like a client report. The report will be structured as follows:
+
+ - Executive Summary: This is a high level overview of the analysis, including the problem statement, the data used, and the main findings. It should be concise and to the point, summarizing the key insights/recommendations without going into too much detail. These are usually bullet points, no graphs. PLEASE EXPLICITLY STATE IN THIS SECTION WHETHER YOU DID THE STRETCH OR NOT! 
+ - Methods: this is a high level overview of the methods used in the analysis. This should include an explanation of data preparation steps, especially how you dealt with each categorical variable and why. Showing the resulting or original distribution of variables may be helpful. Describe how you handled missing values and outliers. How did/might your decisions impact results?Explain any feature engineering steps you took. This is also where you will put the graphs you recreated to show you validated the dataset and that it matches the article.
+ - Results: this is a more in-depth explanation of results. A classification report and feature importance graphs belong here.
+ - Conclusion: this is where you will discuss the implication of the results, including any limitations of the analysis, and recommendations for actions/future work. It may feel repetitive to the executive summary, but it should be more detailed and include any additional insights you gained from the analysis. -->
+
+
+## Executive Summary
+
+I combined the survey cleanup with two recreated charts and an income model. The model was 65.2% accurate, compared with 63.7% for a simple baseline. These results are too weak for reliable income targeting. I did not complete the stretch.
+
+## Methods
+
+I cleaned the survey headers and emails, kept people who selected at least one film, and converted the text responses for modeling. I recreated two article charts before removing rows with missing income so each chart uses the right group.
+
+_AI use reflection_
+**Link** to the original chat:
+**The Process** How exactly did you use the tool?
+**The Impact**  How did using AI impact your learning?
+
+### Earlier tasks: names and email domains
+
+I used regex to extract first names, last names, and domains from all 1,186 responses. Gmail was the most common domain. These addresses are fictitious and cannot be used to contact people.
+
+```{python}
+# Include and execute your code here
+email = pl.col("email").str.strip_chars().str.to_lowercase()
+dot_pattern = r"^([a-z]+)\.([a-z]+)@"
+reverse_pattern = r"^([a-z]+)(?:_|\d+)([a-z]+)@"
+
+# The dot format starts with the first name; the other two start with the last.
+df = df.with_columns(
+    pl.coalesce(
+        email.str.extract(dot_pattern, 1),
+        email.str.extract(reverse_pattern, 2)
+    ).str.to_titlecase().alias("first_name"),
+    pl.coalesce(
+        email.str.extract(dot_pattern, 2),
+        email.str.extract(reverse_pattern, 1)
+    ).str.to_titlecase().alias("last_name"),
+    email.str.extract(r"@([^@\s]+)$", 1).alias("email_domain")
+)
+
+display(df.select("email", "first_name", "last_name", "email_domain").head(5))
+display(
+    df.group_by("email_domain")
+    .len(name="Respondents")
+    .sort("Respondents", descending=True)
+)
+```
+
+### Check the article's charts
+
+The first chart uses 835 people who selected a film, and the second uses 471 who selected all six. The favorite-film percentages match the article after rounding. The only difference in the viewed-film chart is The Phantom Menace: 80.6% here, which rounds to 81%, versus 80% in the article.
+
+```{python}
+# Use film selections rather than the general seen_any answer.
+original_rows = df.height
+episodes = ["I", "II", "III", "IV", "V", "VI"]
+seen_columns = [f"seen_Episode_{episode}" for episode in episodes]
+df = df.filter(pl.any_horizontal(pl.col(seen_columns).is_not_null()))
+all_six = df.filter(pl.all_horizontal(pl.col(seen_columns).is_not_null()))
+film_names = [
+    "The Phantom Menace", "Attack of the Clones", "Revenge of the Sith",
+    "A New Hope", "The Empire Strikes Back", "Return of the Jedi"
+]
+
+films = pl.DataFrame({
+    "Film": film_names,
+    "Seen count": [df[column].count() for column in seen_columns],
+    "Favorite count": [
+        int((all_six[f"rank_Episode_{episode}"] == 1).sum())
+        for episode in episodes
+    ],
+    "Article seen (%)": [80, 68, 66, 73, 91, 88],
+    "Article favorite (%)": [10, 4, 6, 27, 36, 17]
+}).with_columns(
+    (pl.col("Seen count") / df.height * 100).alias("Seen (%)"),
+    (pl.col("Favorite count") / all_six.height * 100).alias("Favorite (%)")
+).with_columns(
+    (pl.col("Seen (%)").round(0).cast(pl.Int64).cast(pl.String) + "%").alias("Seen label"),
+    (pl.col("Favorite (%)").round(0).cast(pl.Int64).cast(pl.String) + "%").alias("Favorite label")
+)
+
+display(
+    films.select(
+        "Film", "Seen (%)", "Article seen (%)", "Favorite (%)", "Article favorite (%)"
+    ).with_columns(pl.col(pl.Float64).round(1))
+)
+```
+
+```{python}
+(
+    ggplot(films, aes(x="Film", y="Seen (%)"))
+    + geom_bar(stat="identity", fill="#008fd5", width=0.65)
+    + geom_text(aes(label="Seen label"), nudge_y=2, size=6)
+    + scale_x_discrete(limits=film_names[::-1])
+    + scale_y_continuous(limits=[0, 100], format=".0f")
+    + coord_flip()
+    + labs(
+        title="Which Star Wars movies have you seen?",
+        subtitle="835 respondents who selected at least one film",
+        x="", y="Respondents (%)"
+    )
+    + theme_minimal()
+    + ggsize(900, 400)
+)
+```
+
+```{python}
+(
+    ggplot(films, aes(x="Film", y="Favorite (%)"))
+    + geom_bar(stat="identity", fill="#008fd5", width=0.65)
+    + geom_text(aes(label="Favorite label"), nudge_y=1, size=6)
+    + scale_x_discrete(limits=film_names[::-1])
+    + scale_y_continuous(limits=[0, 45], format=".0f")
+    + coord_flip()
+    + labs(
+        title="What is the best Star Wars movie?",
+        subtitle="471 respondents who selected all six films; rank 1 means favorite",
+        x="", y="Respondents (%)"
+    )
+    + theme_minimal()
+    + ggsize(900, 400)
+)
+```
+
+### Earlier task: numeric responses
+
+I used age and income midpoints, estimating 65 for over 60 and $175,000 for the top income group. Education runs from 1 to 5, and character ratings run from 1 for very unfavorable to 5 for very favorable. Unfamiliar and missing ratings stay null. These are rough scales; I kept all valid responses without removing outliers.
+
+```{python}
+age_values = {"18-29": 23.5, "30-44": 37.0, "45-60": 52.5, "> 60": 65.0}
+education_values = {
+    "Less than high school degree": 1,
+    "High school degree": 2,
+    "Some college or Associate degree": 3,
+    "Bachelor degree": 4,
+    "Graduate degree": 5
+}
+income_values = {
+    "$0 - $24,999": 12500,
+    "$25,000 - $49,999": 37500,
+    "$50,000 - $99,999": 75000,
+    "$100,000 - $149,999": 125000,
+    "$150,000+": 175000
+}
+favorability_values = {
+    "Very unfavorably": 1,
+    "Somewhat unfavorably": 2,
+    "Neither favorably nor unfavorably (neutral)": 3,
+    "Somewhat favorably": 4,
+    "Very favorably": 5,
+    "Unfamiliar (N/A)": None
+}
+favorability_columns = [column for column in df.columns if column.startswith("fav_")]
+
+df = df.with_columns(
+    pl.col("age").replace_strict(age_values, return_dtype=pl.Float64).alias("age_numeric"),
+    pl.col("education").replace_strict(education_values, return_dtype=pl.Int8).alias("education_numeric"),
+    pl.col("household_income").replace_strict(income_values, return_dtype=pl.Int64).alias("income_numeric"),
+    *[
+        pl.col(column).replace_strict(favorability_values, return_dtype=pl.Int8)
+        .alias(column + "_numeric")
+        for column in favorability_columns
+    ]
+).drop("age", "education", "household_income", *favorability_columns)
+
+df.select("age_numeric", "education_numeric", "income_numeric", "fav_Yoda_numeric").head(5)
+```
+
+### Question 1: Prepare predictors and the income target
+
+I removed 161 missing incomes, leaving 674 labeled responses. The target is 1 for income of at least $50,000 and 0 otherwise. I removed IDs, names, emails, the fictitious email domain, and income from the predictors. I split the data 80/20, filled numeric gaps with training medians, and one-hot encoded all remaining text fields. Blank text becomes a separate category; blanks for individual films mean the film was not selected.
+
+```{python}
+# Do not guess missing targets or allow income itself to predict the target.
+missing_income = df["income_numeric"].null_count()
+model_data = (
+    df.filter(pl.col("income_numeric").is_not_null())
+    .with_columns((pl.col("income_numeric") >= 50000).cast(pl.Int8).alias("income_50k"))
+    .drop("respondentid", "first_name", "last_name", "email", "email_domain", "income_numeric")
+)
+features = model_data.drop("income_50k")
+numeric_positions = [i for i, dtype in enumerate(features.dtypes) if dtype.is_numeric()]
+categorical_positions = [i for i, dtype in enumerate(features.dtypes) if not dtype.is_numeric()]
+categorical_columns = [features.columns[i] for i in categorical_positions]
+features = features.with_columns(pl.col(categorical_columns).fill_null("Missing / not selected"))
+
+X = features.to_numpy()
+y = model_data["income_50k"].to_numpy()
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42, stratify=y
+)
+
+# Fit both preprocessing steps only on training data inside the pipeline.
+preprocessor = ColumnTransformer([
+    ("numeric", SimpleImputer(strategy="median"), numeric_positions),
+    ("categorical", OneHotEncoder(handle_unknown="ignore", sparse_output=False), categorical_positions)
+])
+
+display(pl.DataFrame({
+    "Step": ["Original survey", "Selected a film", "Missing income removed", "Labeled responses", "Training", "Test"],
+    "Respondents": [original_rows, df.height, missing_income, len(y), len(y_train), len(y_test)]
+}))
+display(model_data.group_by("income_50k").len(name="Respondents").sort("income_50k"))
+```
+
+### Question 2: Build the model
+
+I used a random forest with 300 trees and at least three training responses per leaf. Each tree votes for an income group. The test set was kept separate from training, and I compared the model with always predicting the more common income group.
+
+```{python}
+model = Pipeline([
+    ("prepare", preprocessor),
+    ("forest", RandomForestClassifier(
+        n_estimators=300, min_samples_leaf=3, random_state=42, n_jobs=4
+    ))
+])
+model.fit(X_train, y_train)
+predictions = model.predict(X_test)
+
+baseline = DummyClassifier(strategy="most_frequent")
+baseline.fit(X_train, y_train)
+baseline_predictions = baseline.predict(X_test)
+accuracy = metrics.accuracy_score(y_test, predictions)
+baseline_accuracy = metrics.accuracy_score(y_test, baseline_predictions)
+
+encoded_train = model.named_steps["prepare"].transform(X_train)
+encoded_test = model.named_steps["prepare"].transform(X_test)
+assert np.isfinite(encoded_train).all() and np.isfinite(encoded_test).all()
+assert encoded_train.shape[1] == encoded_test.shape[1]
+assert not {"respondentid", "first_name", "last_name", "email", "email_domain", "income_numeric", "household_income", "income_50k"}.intersection(features.columns)
+assert accuracy >= 0.55
+
+pl.DataFrame({
+    "Numeric predictors": [len(numeric_positions)],
+    "Text predictors encoded": [len(categorical_positions)],
+    "Final numeric columns": [encoded_train.shape[1]]
+})
+```
+
+## Results
+
+The model correctly classified 88 of 135 test responses, or 65.2%, compared with 63.7% for the baseline. It meets the 55% requirement, but it identified only 10 of the 49 people below $50,000. It mostly predicts the higher-income group, so its overall accuracy hides weak performance for lower incomes.
+
+_AI use reflection_
+**Link** to the original chat:
+**The Process** How exactly did you use the tool?
+**The Impact**  How did using AI impact your learning?
+
+```{python}
+# Include and execute your code here
+display(pl.DataFrame({
+    "Model": ["Random forest", "Always predict $50,000 or more"],
+    "Correct predictions": [int(np.sum(predictions == y_test)), int(np.sum(baseline_predictions == y_test))],
+    "Test responses": [len(y_test), len(y_test)],
+    "Accuracy (%)": [accuracy * 100, baseline_accuracy * 100]
+}).with_columns(pl.col("Accuracy (%)").round(2)))
+
+print(metrics.classification_report(
+    y_test, predictions, labels=[0, 1],
+    target_names=["Below $50,000", "$50,000 or more"], digits=3, zero_division=0
+))
+
+confusion = metrics.confusion_matrix(y_test, predictions, labels=[0, 1])
+display(pl.DataFrame({
+    "Actual income": ["Below $50,000", "$50,000 or more"],
+    "Predicted below $50,000": confusion[:, 0],
+    "Predicted $50,000 or more": confusion[:, 1]
+}))
+```
+
+### Which features mattered?
+
+Age and education mattered most. The chart shows how much test accuracy falls when each feature is shuffled, with error bars showing variation across ten shuffles. These results describe this model, not what causes a person's income.
+
+```{python}
+# Shuffle original features so each categorical feature stays grouped together.
+importance_result = permutation_importance(
+    model, X_test, y_test, scoring="accuracy", n_repeats=10, random_state=42, n_jobs=1
+)
+importance = pl.DataFrame({
+    "Feature": features.columns,
+    "Importance": importance_result.importances_mean * 100,
+    "SD": importance_result.importances_std * 100
+}).sort("Importance", descending=True)
+top_features = importance.head(10).with_columns(
+    pl.col("Feature").str.replace(r"_numeric$", "").str.replace_all("_", " ").alias("Feature"),
+    (pl.col("Importance") - pl.col("SD")).alias("Lower"),
+    (pl.col("Importance") + pl.col("SD")).alias("Upper")
+)
+
+(
+    ggplot(top_features, aes(x="Feature", y="Importance"))
+    + geom_bar(stat="identity", fill="#32658c", width=0.65)
+    + geom_errorbar(aes(ymin="Lower", ymax="Upper"), width=0.2)
+    + geom_hline(yintercept=0, linetype="dashed", color="gray")
+    + scale_x_discrete(limits=top_features["Feature"].to_list()[::-1])
+    + coord_flip()
+    + labs(
+        title="Most important income predictors",
+        subtitle="Held-out test data; error bars show one standard deviation",
+        x="", y="Drop in accuracy (percentage points)"
+    )
+    + theme_minimal()
+    + ggsize(900, 450)
+)
+```
+
+## Conclusion
+
+The cleaned data mostly matches the article, but the income model adds little over a basic guess. The small 2014 survey, missing incomes, and rough numeric scales limit the results. I would collect newer data and compare models before using income predictions to choose offers.

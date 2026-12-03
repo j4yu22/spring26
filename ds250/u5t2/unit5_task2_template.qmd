@@ -1,0 +1,291 @@
+---
+title: "Client Report - Star Wars for Dummies"
+subtitle: "Unit 5 Task 2"
+author: "Jay Underwood"
+format:
+  html:
+    self-contained: true
+    page-layout: full
+    title-block-banner: true
+    toc: true
+    toc-depth: 3
+    toc-location: body
+    number-sections: false
+    html-math-method: katex
+    code-fold: true
+    code-summary: "Show the code"
+    code-overflow: wrap
+    code-copy: hover
+    code-tools:
+        source: false
+        toggle: true
+        caption: See code
+execute: 
+  warning: false
+    
+---
+
+```{python}
+import polars as pl 
+import numpy as np
+from lets_plot import *
+import polars.selectors as cs
+# add the additional libraries you need to import for ML here
+
+LetsPlot.setup_html(isolated_frame=True)
+pl.Config.set_tbl_rows(20)
+pl.Config.set_fmt_str_lengths(80)
+
+data_url = "https://byuidatascience.github.io/DS250-Course-Polars/Data/StarWars_with_emails.csv"
+```
+
+<!-- The first 10 rows are not part of the datset we need.
+
+The columns headers are split across two rows. We need to clean and simplify the column headers-->
+
+```{python}
+# Read in and tidy up the first row
+a = pl.Series(pl.read_csv(data_url, skip_rows = 10, n_rows=1, has_header=False, encoding = 'utf8-lossy').row(0))
+# Note the non-aschii character in the column "Do you consider yourself to be a fan of the Expanded Universe". (column AF if you open it in Excel). 
+
+# BTW: Detecting what it is and where can be difficult
+
+# Lossy means that invalid utf8 values are replaced with � characters. When using other encodings than utf8 or utf8-lossy, the input is first decoded in memory with python. Defaults to utf8...ignore_errors = True does not replace the non-utf8 character with a blank space like you would hope
+
+a[2] = "seen_any" #simply overwrite the value at index 2
+
+# Rather than changing each column header manually,
+# here we use regex to apply changes more efficiently
+a = (
+  a.str.replace(r".+seen.+", "seen_")
+   .str.replace(r".+rank.+", "rank_")
+   .str.replace(r"(.+favorably.+)", "fav_")
+   .fill_null(strategy = "forward")
+
+   .str.replace("\uFFFD+", "") #this gets rid of the question marks in a diamond characters 
+   .str.strip_chars()
+   .str.to_lowercase()
+   .str.replace_all(" ", "_")
+   .str.replace(r"location(.+)", "location")
+
+)
+a[3] = "star_wars_fan"
+a[30] = "who_shot_first"
+a[31] = "know_expanded_universe"
+a[32] = "expanded_universe_fan"
+a[33] = "star_trek_fan"
+```
+
+<!-- Combine series q and a into one series to be used as column names-->
+
+```{python}
+b = pl.Series(pl.read_csv(data_url, skip_rows = 11, n_rows=1, has_header=False, encoding = 'utf8-lossy').row(0))
+
+b = (
+  b.str.replace(r"Star Wars: (Episode \w+) .+", "${1}")
+   .str.replace("Response", "")
+   .str.replace_all(" ", "_")
+   .fill_null("")
+   .str.strip_chars()
+)
+
+```
+
+```{python}
+#Now combine the two series, each of which contains part of the desired column header
+new_names = (a + b).to_list()
+
+# Read in the data, skipping over the column header rows
+# and use 'new_names' as the column headers
+df = pl.read_csv(data_url, skip_rows=12, has_header=False, new_columns = new_names )
+```
+
+
+<!-- Rather than a simple write up like we have been doing so far, this project requires a more structured approach. You will need to show you have completed the tasks, but will structure the report in a way that is more like a client report. The report will be structured as follows:
+
+ - Executive Summary: This is a high level overview of the analysis, including the problem statement, the data used, and the main findings. It should be concise and to the point, summarizing the key insights/recommendations without going into too much detail. These are usually bullet points, no graphs. PLEASE EXPLICITLY STATE IN THIS SECTION WHETHER YOU DID THE STRETCH OR NOT! 
+ - Methods: this is a high level overview of the methods used in the analysis. This should include an explanation of data preparation steps, especially how you dealt with each categorical variable and why. Showing the resulting or original distribution of variables may be helpful. Describe how you handled missing values and outliers. How did/might your decisions impact results?Explain any feature engineering steps you took. This is also where you will put the graphs you recreated to show you validated the dataset and that it matches the article.
+ - Results: this is a more in-depth explanation of results. A classification report and feature importance graphs belong here.
+ - Conclusion: this is where you will discuss the implication of the results, including any limitations of the analysis, and recommendations for actions/future work. It may feel repetitive to the executive summary, but it should be more detailed and include any additional insights you gained from the analysis. -->
+
+
+## Executive Summary
+
+I kept 835 respondents and changed age, education, income, and character ratings to numbers.
+
+## Methods
+
+I cleaned the column names, filtered the rows, and replaced the requested text columns with numeric ones. Missing answers stay null.
+
+_AI use reflection_
+**Link** to the original chat:
+**The Process** How exactly did you use the tool?
+**The Impact**  How did using AI impact your learning?
+
+### Question 1: Filter to respondents who have seen at least one film
+
+Using the six film columns, I kept the 835 people who selected at least one film and removed 351 others.
+
+```{python}
+# Check the individual film responses, not the general seen_any column.
+original_rows = df.height
+seen_columns = [column for column in df.columns if column.startswith("seen_Episode_")]
+df = df.filter(pl.any_horizontal(pl.col(seen_columns).is_not_null()))
+
+assert len(seen_columns) == 6
+assert df.height == 835
+
+pl.DataFrame({
+    "Original respondents": [original_rows],
+    "Selected at least one film": [df.height],
+    "No film selected": [original_rows - df.height]
+})
+```
+
+### Question 2a: Convert age ranges to numbers
+
+I used each age range's midpoint and estimated 65 for the over-60 group. These are rough ages, and missing answers stay null.
+
+```{python}
+# Midpoints preserve the order and approximate spacing of the age groups.
+age_values = {
+    "18-29": 23.5,
+    "30-44": 37.0,
+    "45-60": 52.5,
+    "> 60": 65.0
+}
+age_expression = pl.col("age").replace_strict(age_values, return_dtype=pl.Float64)
+
+age_counts = (
+    df.group_by("age")
+    .len(name="respondents")
+    .with_columns(age_expression.alias("age_numeric"))
+    .sort("age_numeric", nulls_last=True)
+)
+df = df.with_columns(age_expression.alias("age_numeric")).drop("age")
+age_counts
+```
+
+### Question 2b: Convert education groups to numbers
+
+I ranked education from 1 for less than high school to 5 for a graduate degree. The numbers show order, not years of school.
+
+```{python}
+# Ordinal codes put the education groups in their natural order.
+education_values = {
+    "Less than high school degree": 1,
+    "High school degree": 2,
+    "Some college or Associate degree": 3,
+    "Bachelor degree": 4,
+    "Graduate degree": 5
+}
+education_expression = pl.col("education").replace_strict(
+    education_values, return_dtype=pl.Int8
+)
+
+education_counts = (
+    df.group_by("education")
+    .len(name="respondents")
+    .with_columns(education_expression.alias("education_numeric"))
+    .sort("education_numeric", nulls_last=True)
+)
+df = df.with_columns(education_expression.alias("education_numeric")).drop("education")
+education_counts
+```
+
+### Question 2c: Convert income ranges to numbers
+
+I used rounded income midpoints and estimated $175,000 for the $150,000-plus group. The 161 missing incomes stay null.
+
+```{python}
+# Keep missing income unknown instead of guessing a target value.
+income_values = {
+    "$0 - $24,999": 12500,
+    "$25,000 - $49,999": 37500,
+    "$50,000 - $99,999": 75000,
+    "$100,000 - $149,999": 125000,
+    "$150,000+": 175000
+}
+income_expression = pl.col("household_income").replace_strict(
+    income_values, return_dtype=pl.Int64
+)
+
+income_counts = (
+    df.group_by("household_income")
+    .len(name="respondents")
+    .with_columns(income_expression.alias("income_numeric"))
+    .sort("income_numeric", nulls_last=True)
+)
+df = df.with_columns(income_expression.alias("income_numeric")).drop("household_income")
+income_counts
+```
+
+### Question 2d: Convert favorability ratings to numbers
+
+I scored all 14 characters from 1 for very unfavorable to 5 for very favorable, with neutral at 3. Unfamiliar answers and blanks are null.
+
+```{python}
+# Unfamiliar is different from neutral, so it does not receive a rating.
+favorability_values = {
+    "Very unfavorably": 1,
+    "Somewhat unfavorably": 2,
+    "Neither favorably nor unfavorably (neutral)": 3,
+    "Somewhat favorably": 4,
+    "Very favorably": 5,
+    "Unfamiliar (N/A)": None
+}
+favorability_columns = [column for column in df.columns if column.startswith("fav_")]
+
+# Apply the same scale to every character and remove the text columns.
+df = df.with_columns([
+    pl.col(column).replace_strict(favorability_values, return_dtype=pl.Int8)
+    .alias(column + "_numeric")
+    for column in favorability_columns
+]).drop(favorability_columns)
+
+pl.DataFrame({
+    "Original rating": list(favorability_values.keys()),
+    "Numeric rating": list(favorability_values.values())
+})
+```
+
+## Results
+
+The data has 835 respondents and 17 converted columns. The tables show sample rows and missing values.
+
+_AI use reflection_
+**Link** to the original chat:
+**The Process** How exactly did you use the tool?
+**The Impact**  How did using AI impact your learning?
+
+```{python}
+# Show an excerpt without displaying every survey column at once.
+df.select(
+    "respondentid", "age_numeric", "education_numeric", "income_numeric",
+    "fav_Han_Solo_numeric", "fav_Luke_Skywalker_numeric", "fav_Yoda_numeric"
+).head(5)
+```
+
+```{python}
+# Confirm that the recoding kept every filtered row and removed the old columns.
+numeric_columns = ["age_numeric", "education_numeric", "income_numeric"] + [
+    column + "_numeric" for column in favorability_columns
+]
+original_columns = ["age", "education", "household_income"] + favorability_columns
+
+assert df.height == 835
+assert df["respondentid"].n_unique() == 835
+assert len(favorability_columns) == 14
+assert not any(column in df.columns for column in original_columns)
+assert all(df.schema[column].is_numeric() for column in numeric_columns)
+
+pl.DataFrame({
+    "Column": numeric_columns,
+    "Type": [str(df.schema[column]) for column in numeric_columns],
+    "Missing values": [df[column].null_count() for column in numeric_columns]
+})
+```
+
+## Conclusion
+
+The requested columns are converted. Other text fields and missing values still need work before modeling, and the estimated ages and incomes may affect results.

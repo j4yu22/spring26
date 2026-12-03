@@ -1,0 +1,227 @@
+---
+title: "Regression ML"
+subtitle: "U4 Stretch"
+author: "Jay Underwood"
+format:
+  html:
+    self-contained: true
+    page-layout: full
+    title-block-banner: true
+    toc: true
+    toc-depth: 3
+    toc-location: body
+    number-sections: false
+    html-math-method: katex
+    code-fold: true
+    code-summary: "Show the code"
+    code-overflow: wrap
+    code-copy: hover
+    code-tools:
+        source: false
+        toggle: true
+        caption: See code
+execute: 
+  warning: false
+    
+---
+
+```{python}
+# Load the libraries used for the models, tables, and charts.
+import polars as pl
+import numpy as np
+from lets_plot import *
+from sklearn.model_selection import train_test_split
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+from sklearn.dummy import DummyRegressor
+from sklearn import metrics
+
+LetsPlot.setup_html(no_js=True)
+```
+
+## QUESTION 1
+
+**Join the `dwellings_neighborhoods_ml.csv` data to `dwellings_ml.csv` on the `parcel` column to create a new dataset. Duplicate the code for the model you recommended in the previous task and update it to use this data. Explain the differences and if this changes the model you recommend to the client.**
+
+Adding neighborhoods increased the random forest's accuracy from 91.28% to 94.70%. It found 96.16% of older homes, compared with 93.83% before, and missed 99 instead of 159. I would still recommend the random forest, but I would use the neighborhood data. Both models used the same settings and the same test homes, so this is a fair comparison.
+
+```{python}
+# Read the two datasets and keep the latest sale for each home.
+url = "https://raw.githubusercontent.com/byuidatascience/data4dwellings/master/data-raw/dwellings_ml/dwellings_ml.csv"
+neighborhood_url = "https://raw.githubusercontent.com/byuidatascience/data4dwellings/master/data-raw/dwellings_neighborhoods_ml/dwellings_neighborhoods_ml.csv"
+df = pl.read_csv(url)
+neighborhoods = pl.read_csv(neighborhood_url)
+
+houses = (
+    df.sort(["syear", "smonth"])
+    .unique(subset="parcel", keep="last", maintain_order=True)
+)
+
+# Remove identical neighborhood rows so the join does not repeat homes.
+neighborhoods = neighborhoods.unique(maintain_order=True)
+joined = houses.join(
+    neighborhoods,
+    on="parcel",
+    how="left",
+    validate="1:1",
+    maintain_order="left"
+)
+
+assert joined.height == houses.height
+assert joined.null_count().sum_horizontal().item() == 0
+
+# Use the previous assignment's split and leave target-related columns out.
+train, test = train_test_split(
+    joined,
+    test_size=0.2,
+    random_state=42,
+    stratify=joined["before1980"]
+)
+original_features = [
+    column for column in houses.columns
+    if column not in ["parcel", "yrbuilt", "before1980"]
+]
+joined_features = [
+    column for column in joined.columns
+    if column not in ["parcel", "yrbuilt", "before1980"]
+]
+y_train = train["before1980"].to_numpy()
+y_test = test["before1980"].to_numpy()
+
+pl.DataFrame({
+    "Training homes": [train.height],
+    "Test homes": [test.height],
+    "Original features": [len(original_features)],
+    "Features with neighborhoods": [len(joined_features)]
+})
+```
+
+```{python}
+# Repeat the recommended random forest with and without neighborhoods.
+feature_sets = {
+    "Original random forest": original_features,
+    "With neighborhoods": joined_features
+}
+scores = []
+
+for name, features in feature_sets.items():
+    model = RandomForestClassifier(
+        n_estimators=300,
+        max_depth=None,
+        min_samples_leaf=1,
+        max_features="sqrt",
+        random_state=42,
+        n_jobs=-1
+    )
+    model.fit(train.select(features).to_numpy(), y_train)
+    prediction = model.predict(test.select(features).to_numpy())
+
+    # Class 1 means built before 1980; recall measures how many we find.
+    scores.append({
+        "Model": name,
+        "Accuracy (%)": metrics.accuracy_score(y_test, prediction) * 100,
+        "Older precision (%)": metrics.precision_score(y_test, prediction) * 100,
+        "Older recall (%)": metrics.recall_score(y_test, prediction) * 100,
+        "Older homes missed": int(np.sum((y_test == 1) & (prediction == 0)))
+    })
+
+classification_scores = pl.DataFrame(scores)
+classification_scores.with_columns(pl.col(pl.Float64).round(2))
+```
+
+```{python}
+# Compare overall accuracy and the ability to find older homes.
+comparison = classification_scores.unpivot(
+    on=["Accuracy (%)", "Older precision (%)", "Older recall (%)"],
+    index="Model",
+    variable_name="Metric",
+    value_name="Score"
+)
+
+classification_plot = (
+    ggplot(comparison, aes(x="Metric", y="Score", fill="Model"))
+    + geom_bar(stat="identity", position="dodge", width=0.7)
+    + scale_fill_manual(values=["#32658c", "#4d9078"])
+    + scale_y_continuous(limits=[0, 100])
+    + labs(
+        title="Neighborhood data improves the random forest",
+        subtitle="Same 4,093 test homes; older means built before 1980",
+        x="",
+        y="Percent",
+        fill="Model"
+    )
+    + theme_minimal()
+    + theme(legend_position="bottom")
+    + ggsize(900, 450)
+)
+classification_plot
+```
+
+## QUESTION 2
+
+**Can you build a model that predicts the year a house was built? Note this is a regression ML model, not a classifier. Report appropriate evaluation metrics for the model. Explain the model and the evaluation metrics you used to determine if the model is good.**
+
+I used a random forest that averages predictions from 300 trees. Its MAE was 8.62 years, meaning predictions were off by about 9 years on average, compared with 30.98 years for guessing the training average. RMSE was 15.72 years, which gives larger mistakes more weight. R-squared was 0.816, so the model explained about 82% of the variation in construction years. This is useful for a rough estimate of a home's age, but it is not accurate enough to be used for legal or financial purposes.
+
+```{python}
+# Predict the year using the joined features and the same test homes.
+# Exclude before1980 because it is calculated from the year being predicted.
+X_train = train.select(joined_features).to_numpy()
+X_test = test.select(joined_features).to_numpy()
+year_train = train["yrbuilt"].to_numpy()
+year_test = test["yrbuilt"].to_numpy()
+
+regression_models = {
+    "Training mean baseline": DummyRegressor(strategy="mean"),
+    "Random forest": RandomForestRegressor(
+        n_estimators=300,
+        random_state=42,
+        n_jobs=4
+    )
+}
+regression_scores = []
+year_predictions = {}
+
+for name, model in regression_models.items():
+    model.fit(X_train, year_train)
+    prediction = model.predict(X_test)
+    year_predictions[name] = prediction
+
+    # Smaller errors and a larger R-squared indicate better predictions.
+    regression_scores.append({
+        "Model": name,
+        "MAE (years)": metrics.mean_absolute_error(year_test, prediction),
+        "RMSE (years)": metrics.root_mean_squared_error(year_test, prediction),
+        "R-squared": metrics.r2_score(year_test, prediction)
+    })
+
+pl.DataFrame(regression_scores).with_columns(
+    pl.col("MAE (years)", "RMSE (years)").round(2),
+    pl.col("R-squared").round(4)
+)
+```
+
+```{python}
+# Points close to the dashed line have more accurate predictions.
+year_results = pl.DataFrame({
+    "Actual year": year_test,
+    "Predicted year": year_predictions["Random forest"]
+})
+
+regression_plot = (
+    ggplot(year_results, aes(x="Actual year", y="Predicted year"))
+    + geom_point(color="#32658c", alpha=0.2, size=1.5)
+    + geom_abline(intercept=0, slope=1, color="#a54c3b", linetype="dashed")
+    + coord_fixed(xlim=[1870, 2020], ylim=[1870, 2020])
+    + scale_x_continuous(format=".0f")
+    + scale_y_continuous(format=".0f")
+    + labs(
+        title="Predicted year compared with the actual year",
+        subtitle="4,093 test homes; dashed line shows a perfect prediction",
+        x="Actual year built",
+        y="Predicted year built"
+    )
+    + theme_minimal()
+    + ggsize(850, 550)
+)
+regression_plot
+```
